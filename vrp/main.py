@@ -4,30 +4,39 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from common.ors_client import get_ors_client
 from common.geocoding import geocode_address
-from common.visualization import mostrar_mapa_interactivo
+from common.validation import validate_address, validate_coordinates, validate_square_matrix, validate_vehicle_count
+from common.visualization import show_interactive_map
 from ortools.constraint_solver import routing_enums_pb2, pywrapcp
 
-# 💬 Pedir datos al usuario
-def get_input_data():
-    print("🚚 ¿Cuántos vehículos usarás?")
-    n_vehicles = int(input("> "))
 
-    print("🏭 Introduce dirección de salida (inicio/fin de todos los vehículos):")
+def get_input_data():
+    print("🚚 How many vehicles will you use?")
+    try:
+        n_vehicles = int(input("> "))
+    except ValueError:
+        print("❌ The number of vehicles must be an integer.")
+        return None, None, None
+
+    print("🏭 Enter the depot address (start and end for all vehicles):")
     depot = input("> ")
 
-    print("\n📁 Leyendo direcciones desde archivo 'destinations.txt'...")
+    print("\n📁 Reading addresses from 'destinations.txt'...")
     try:
-        with open("vrp/destinations.txt", "r", encoding="utf-8") as f:
+        data_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "vrp",
+            "destinations.txt",
+        )
+        with open(data_path, "r", encoding="utf-8") as f:
             locations = [line.strip() for line in f if line.strip()]
-        print(f"✔️ Se cargaron {len(locations)} direcciones.")
+        print(f"✔️ Loaded {len(locations)} addresses.")
     except FileNotFoundError:
-        print("❌ No se encontró el archivo 'destinations.txt'. Asegúrate de que existe.")
+        print("❌ Could not find 'destinations.txt'. Make sure the file exists.")
         return None, None, None
 
     return n_vehicles, depot, locations
 
 
-# 📏 Matriz de distancias
 def get_distance_matrix(client, coordinates):
     matrix = client.distance_matrix(
         locations=coordinates,
@@ -38,7 +47,6 @@ def get_distance_matrix(client, coordinates):
     return matrix['distances']
 
 
-# 🧠 Resolver problema VRP
 def solve_vrp(matrix, n_vehicles, depot_index):
     size = len(matrix)
     manager = pywrapcp.RoutingIndexManager(size, n_vehicles, depot_index)
@@ -52,24 +60,18 @@ def solve_vrp(matrix, n_vehicles, depot_index):
     transit_index = routing.RegisterTransitCallback(distance_callback)
     routing.SetArcCostEvaluatorOfAllVehicles(transit_index)
 
-    # ✅ Añadir dimensión de distancia para balancear rutas
     routing.AddDimension(
         transit_index,
-        0,                # sin slack
-        10_000_000,       # límite muy alto (10.000 km)
-        True,             # inicia en cero
+        0,                # No slack
+        10_000_000,       # Large limit (10,000 km)
+        True,             # Start at zero
         "Distance"
     )
 
     distance_dimension = routing.GetDimensionOrDie("Distance")
 
-    # ✅ Esto fuerza a equilibrar las rutas (coste global por diferencia)
     distance_dimension.SetGlobalSpanCostCoefficient(100)
 
-    # ❌ NO añadimos penalizaciones, obligamos a visitar todos
-    # Esto hace que todos los puntos sean asignados sí o sí
-
-    # ✅ Búsqueda
     search_params = pywrapcp.DefaultRoutingSearchParameters()
     search_params.first_solution_strategy = (
         routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC
@@ -81,10 +83,9 @@ def solve_vrp(matrix, n_vehicles, depot_index):
 
     solution = routing.SolveWithParameters(search_params)
     if not solution:
-        print("❌ No se encontró solución.")
+        print("❌ No solution was found.")
         return []
 
-    # ✅ Extraer rutas
     routes = []
     for vehicle_id in range(n_vehicles):
         index = routing.Start(vehicle_id)
@@ -99,7 +100,6 @@ def solve_vrp(matrix, n_vehicles, depot_index):
 
 
 
-# 🧭 Ruta y duración por vehículo
 def get_vehicle_routes_geometries(client, full_coords, routes):
     geometries = []
     durations = []
@@ -107,11 +107,18 @@ def get_vehicle_routes_geometries(client, full_coords, routes):
 
     for route in routes:
         coords = [full_coords[i] for i in route]
-        response = client.directions(coords, profile='driving-car', format='geojson')
+        try:
+            response = client.directions(coords, profile='driving-car', format='geojson')
+        except Exception as exc:
+            print(f"Could not get the geometry for a route: {exc}")
+            geometries.append([])
+            durations.append(0)
+            distances_km.append(0)
+            continue
         
         features = response.get('features', [])
         if not features:
-            print("❌ No se recibieron características para esta ruta.")
+            print("❌ No route features were returned.")
             geometries.append([])
             durations.append(0)
             distances_km.append(0)
@@ -132,58 +139,70 @@ def get_vehicle_routes_geometries(client, full_coords, routes):
     return geometries, durations, distances_km
 
 
-# ▶️ MAIN
 def main():
     client = get_ors_client()
     n_vehicles, depot, locs = get_input_data()
     if not all([n_vehicles, depot, locs]):
         return
-    addresses = [depot] + locs
+    try:
+        n_vehicles = validate_vehicle_count(n_vehicles)
+        addresses = [validate_address(depot)] + [
+            validate_address(address) for address in locs
+        ]
+    except ValueError as exc:
+        print(f"Invalid input: {exc}")
+        return
 
-    print("\n📍 Geocodificando direcciones...")
+    print("\n📍 Geocoding addresses...")
     coordinates = []
     for addr in addresses:
         coord = geocode_address(client, addr)
         if coord is None:
-            print("⛔ Abortando.")
+            print("⛔ Stopping because an address could not be geocoded.")
             return
         coordinates.append(coord)
+    if not validate_coordinates(coordinates):
+        print("Invalid coordinates were returned.")
+        return
 
-    print("📐 Calculando matriz de distancias...")
-    matrix = get_distance_matrix(client, coordinates)
+    print("📐 Calculating the distance matrix...")
+    try:
+        matrix = get_distance_matrix(client, coordinates)
+    except Exception as exc:
+        print(f"Could not calculate the distance matrix: {exc}")
+        return
+    if not validate_square_matrix(matrix, len(coordinates)):
+        print("The distance matrix has invalid or missing values.")
+        return
 
-    for i, row in enumerate(matrix):
-        for j, val in enumerate(row):
-            if val is None:
-                print(f"⛔ Distancia inválida entre {i} y {j}")
-                return
-
-    print("🚚 Calculando rutas para vehículos...")
+    print("🚚 Calculating vehicle routes...")
     routes = solve_vrp(matrix, n_vehicles, depot_index=0)
+    if not routes:
+        print("No valid VRP solution was found.")
+        return
 
     colors = ["blue", "green", "red", "purple", "orange", "darkred", "cadetblue", "black"]
     route_geoms, durations, distances_km = get_vehicle_routes_geometries(client, coordinates, routes)
 
     for i, (r, d, km) in enumerate(zip(routes, durations, distances_km)):
-        print(f"\n🛻 Ruta Vehículo {i+1} (Duración: {d:.1f} min | Distancia: {km:.2f} km):")
+        print(f"\n🛻 Vehicle {i + 1} route (Duration: {d:.1f} min | Distance: {km:.2f} km):")
         for idx in r:
             print(f" - {addresses[idx]}")
 
-    # Construir ubicaciones y coordenadas por ruta para mostrar marcadores correctos
-    ubicaciones_por_ruta = []
-    coordenadas_por_ruta = []
+    route_locations = []
+    route_coordinates = []
     for route in routes:
-        ubicacion_ruta = [addresses[idx] for idx in route]
-        coord_ruta = [coordinates[idx] for idx in route]
-        ubicaciones_por_ruta.append(ubicacion_ruta)
-        coordenadas_por_ruta.append(coord_ruta)
+        route_names = [addresses[idx] for idx in route]
+        route_coords = [coordinates[idx] for idx in route]
+        route_locations.append(route_names)
+        route_coordinates.append(route_coords)
 
-    mostrar_mapa_interactivo(
-        rutas=route_geoms,
-        nombres=[f"Vehículo {i+1}" for i in range(len(route_geoms))],
-        colores=colors,
-        ubicaciones=ubicaciones_por_ruta,
-        coordenadas=coordenadas_por_ruta
+    show_interactive_map(
+        routes=route_geoms,
+        names=[f"Vehicle {i + 1}" for i in range(len(route_geoms))],
+        colors=colors,
+        locations=route_locations,
+        coordinates=route_coordinates
     )
 
 if __name__ == "__main__":

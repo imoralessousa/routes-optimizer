@@ -4,18 +4,19 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from common.ors_client import get_ors_client
 from common.geocoding import geocode_address
-from common.visualization import mostrar_mapa_interactivo
+from common.validation import validate_address, validate_coordinates, validate_square_matrix
+from common.visualization import show_interactive_map
 from ortools.constraint_solver import routing_enums_pb2, pywrapcp
 
-# 💬 Pedir direcciones
+
 def get_addresses():
-    print("🟢 Introduce dirección de salida (A):")
+    print("🟢 Enter the starting address (A):")
     start = input("> ")
 
-    print("\n🟡 Introduce dirección de llegada (B):")
+    print("\n🟡 Enter the final address (B):")
     end = input("> ")
 
-    print("\n🔵 Introduce direcciones intermedias (una por línea, ENTER vacío para terminar):")
+    print("\n🔵 Enter stop addresses, one per line (press ENTER to finish):")
     middle = []
     while True:
         line = input("> ")
@@ -25,7 +26,6 @@ def get_addresses():
 
     return start, middle, end
 
-# 📏 Matriz de distancias
 def get_distance_matrix(client, locations):
     matrix = client.distance_matrix(
         locations=locations,
@@ -35,7 +35,6 @@ def get_distance_matrix(client, locations):
     )
     return matrix['distances']
 
-# 🧠 Resolver TSP
 def solve_tsp(matrix):
     size = len(matrix)
     manager = pywrapcp.RoutingIndexManager(size, 1, [0], [size - 1])
@@ -55,7 +54,7 @@ def solve_tsp(matrix):
     solution = routing.SolveWithParameters(search_params)
 
     if not solution:
-        print("❌ No se encontró solución")
+        print("❌ No solution was found.")
         return
 
     index = routing.Start(0)
@@ -67,7 +66,6 @@ def solve_tsp(matrix):
 
     return route
 
-# 🧭 Obtener ruta real y duración
 def get_full_route_geometry(client, coordinates):
     response = client.directions(coordinates, profile='driving-car', format='geojson')
     geometry = response['features'][0]['geometry']['coordinates']
@@ -75,49 +73,72 @@ def get_full_route_geometry(client, coordinates):
     duration_min = duration_sec / 60
     return [[lat, lng] for lng, lat in geometry], duration_min
 
-# ▶️ MAIN
 def main():
     client = get_ors_client()
     start, middle, end = get_addresses()
-    addresses = [start] + middle + [end]
+    try:
+        addresses = [validate_address(start)] + [
+            validate_address(address) for address in middle
+        ] + [validate_address(end)]
+    except ValueError as exc:
+        print(f"Invalid input: {exc}")
+        return
 
-    print("\n📍 Geocodificando direcciones...")
+    print("\n📍 Geocoding addresses...")
     coordinates = []
     for addr in addresses:
         coord = geocode_address(client, addr)
         if coord is None:
-            print("⛔ Abortando por error en geocodificación.")
+            print("⛔ Stopping because an address could not be geocoded.")
             return
         coordinates.append(coord)
 
-    print("📐 Calculando matriz de distancias...")
-    matrix = get_distance_matrix(client, coordinates)
+    if not validate_coordinates(coordinates):
+        print("Invalid coordinates were returned.")
+        return
 
-    for i, row in enumerate(matrix):
-        for j, dist in enumerate(row):
-            if dist is None:
-                print(f"⛔ Distancia inválida entre {i} y {j}")
-                return
+    print("📐 Calculating the distance matrix...")
+    try:
+        matrix = get_distance_matrix(client, coordinates)
+    except Exception as exc:
+        print(f"Could not calculate the distance matrix: {exc}")
+        return
+    if not validate_square_matrix(matrix, len(coordinates)):
+        print("The distance matrix has invalid or missing values.")
+        return
 
-    print("🧮 Calculando ruta óptima...")
+    print("🧮 Finding the best route...")
     route = solve_tsp(matrix)
+    if not route:
+        print("No valid route was found.")
+        return
 
-    print("\n✅ Orden óptimo de direcciones:")
-    for idx in route:
-        label = "A (Inicio)" if idx == 0 else "B (Fin)" if idx == len(coordinates) - 1 else f"Punto {idx}"
-        print(f" - {label}: {addresses[idx]}")
-
+    ordered_addresses = [addresses[i] for i in route]
     ordered_coords = [coordinates[i] for i in route]
-    full_route, duration = get_full_route_geometry(client, ordered_coords)
 
-    print(f"\n⏱️  Duración estimada: {duration:.1f} minutos")
+    print("\n✅ Best order for the addresses:")
+    for step, addr in enumerate(ordered_addresses):
+        label = (
+            "A (Start)" if step == 0 else
+            "B (End)" if step == len(ordered_addresses) - 1 else
+            f"Stop {step}"
+        )
+        print(f" - {label}: {addr}")
 
-    mostrar_mapa_interactivo(
-        rutas=[full_route],
-        nombres=["Ruta TSP"],
-        colores=["blue"],
-        ubicaciones=[addresses],
-        coordenadas=[ordered_coords]
+    try:
+        full_route, duration = get_full_route_geometry(client, ordered_coords)
+    except Exception as exc:
+        print(f"Could not get the route geometry: {exc}")
+        return
+
+    print(f"\n⏱️  Estimated duration: {duration:.1f} minutes")
+
+    show_interactive_map(
+        routes=[full_route],
+        names=["TSP Route"],
+        colors=["blue"],
+        locations=[ordered_addresses],
+        coordinates=[ordered_coords]
     )
 
 if __name__ == "__main__":

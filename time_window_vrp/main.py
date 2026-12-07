@@ -1,30 +1,44 @@
 import sys
 import os
 import datetime
+from math import ceil
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from ortools.constraint_solver import routing_enums_pb2, pywrapcp
 from common.ors_client import get_ors_client
 from common.geocoding import geocode_address
-from common.visualization import mostrar_mapa_interactivo
+from common.validation import (
+    find_skipped_nodes,
+    parse_clock,
+    validate_address,
+    validate_coordinates,
+    validate_square_matrix,
+    validate_vehicle_count,
+)
+from common.visualization import show_interactive_map
 
 
-SERVICE_TIME_MIN = 5  # Tiempo de parada por destino en minutos
-MAX_MINUTES = 1440    # Horizonte de planificación (1 día)
+SERVICE_TIME_MIN = 5  # Stop time for each destination, in minutes
+MAX_MINUTES = 1440    # Planning horizon (one day)
 
 
 def parse_time_window_line(line):
-    parts = line.strip().split('|')
-    address = parts[0].strip()
+    parts = [p.strip() for p in line.strip().split('|')]
+    address = parts[0]
     if len(parts) == 3:
-        fmt = "%H:%M"
-        start = parts[1].strip()
-        end = parts[2].strip()
-        start_minutes = int(datetime.datetime.strptime(start, fmt).hour) * 60 + int(datetime.datetime.strptime(start, fmt).minute)
-        end_minutes = int(datetime.datetime.strptime(end, fmt).hour) * 60 + int(datetime.datetime.strptime(end, fmt).minute)
-    else:
+        start_minutes = parse_clock(parts[1])
+        end_minutes = parse_clock(parts[2])
+        if start_minutes >= end_minutes:
+            raise ValueError(
+                f"Invalid time window range: {line.strip()}"
+            )
+    elif len(parts) == 1:
         start_minutes = 0
         end_minutes = MAX_MINUTES
+    else:
+        raise ValueError(
+            f"Invalid format (expected 'Address | HH:MM | HH:MM'): {line.strip()}"
+        )
     return address, start_minutes, end_minutes
 
 
@@ -47,10 +61,16 @@ def get_time_matrix(client, coordinates):
         metrics=['duration'],
         units='m'
     )
-    return matrix['durations']
+    return [[ceil(cell / 60) for cell in row] for row in matrix['durations']]
 
 
-def solve_vrp_with_time_windows(time_matrix, time_windows, num_vehicles, depot_index, salida_minutos):
+def solve_vrp_with_time_windows(
+    time_matrix,
+    time_windows,
+    num_vehicles,
+    depot_index,
+    departure_minutes,
+):
     size = len(time_matrix)
     manager = pywrapcp.RoutingIndexManager(size, num_vehicles, depot_index)
     routing = pywrapcp.RoutingModel(manager)
@@ -58,16 +78,17 @@ def solve_vrp_with_time_windows(time_matrix, time_windows, num_vehicles, depot_i
     def time_callback(from_index, to_index):
         from_node = manager.IndexToNode(from_index)
         to_node = manager.IndexToNode(to_index)
-        return int(time_matrix[from_node][to_node]) + SERVICE_TIME_MIN  # duración + tiempo de servicio
+        service_time = SERVICE_TIME_MIN if from_node != depot_index else 0
+        return int(time_matrix[from_node][to_node]) + service_time
 
     transit_callback_index = routing.RegisterTransitCallback(time_callback)
     routing.SetArcCostEvaluatorOfAllVehicles(transit_callback_index)
 
     routing.AddDimension(
         transit_callback_index,
-        60,             # slack
-        MAX_MINUTES,    # máximo tiempo total
-        False,          # no inicia en cero (lo fijamos nosotros)
+        60,             # Slack
+        MAX_MINUTES,    # Maximum total time
+        False,          # We set the start time below
         "Time"
     )
     time_dimension = routing.GetDimensionOrDie("Time")
@@ -76,16 +97,17 @@ def solve_vrp_with_time_windows(time_matrix, time_windows, num_vehicles, depot_i
         index = manager.NodeToIndex(location_idx)
         time_dimension.CumulVar(index).SetRange(open_time, close_time)
 
-    # Salida fija desde almacén
     for vehicle_id in range(num_vehicles):
         start_index = routing.Start(vehicle_id)
-        time_dimension.CumulVar(start_index).SetRange(salida_minutos, salida_minutos)
+        time_dimension.CumulVar(start_index).SetRange(
+            departure_minutes,
+            departure_minutes,
+        )
 
-    # Penalización para poder saltarse puntos si no es viable
-    for i in range(size):
+    # Allow destinations to be skipped if they cannot be visited.
+    for i in range(1, size):
         routing.AddDisjunction([manager.NodeToIndex(i)], 100000)
 
-    # Parámetros de búsqueda
     search_parameters = pywrapcp.DefaultRoutingSearchParameters()
     search_parameters.first_solution_strategy = (
         routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC)
@@ -95,10 +117,9 @@ def solve_vrp_with_time_windows(time_matrix, time_windows, num_vehicles, depot_i
 
     solution = routing.SolveWithParameters(search_parameters)
     if not solution:
-        print("❌ No se encontró solución.")
+        print("❌ No solution was found.")
         return []
 
-    # Extraer rutas
     routes = []
     for vehicle_id in range(num_vehicles):
         index = routing.Start(vehicle_id)
@@ -114,70 +135,127 @@ def solve_vrp_with_time_windows(time_matrix, time_windows, num_vehicles, depot_i
 def main():
     client = get_ors_client()
 
-    print("🚚 ¿Cuántos vehículos usarás?")
-    num_vehicles = int(input("> "))
+    print("🚚 How many vehicles will you use?")
+    try:
+        num_vehicles = validate_vehicle_count(input("> "))
+    except ValueError as exc:
+        print(f"Invalid input: {exc}")
+        return
 
-    print("🏭 Dirección de salida de todos los camiones:")
+    print("🏭 Enter the depot address for all vehicles:")
     depot_address = input("> ")
 
-    print("⏰ ¿A qué hora saldrán del almacén? (formato HH:MM)")
-    hora_salida = input("> ").strip()
-    h, m = map(int, hora_salida.split(":"))
-    salida_minutos = h * 60 + m
+    print("⏰ What time will the vehicles leave? (HH:MM)")
+    try:
+        departure_time_text = input("> ").strip()
+        departure_minutes = parse_clock(departure_time_text)
+    except ValueError as exc:
+        print(f"Invalid input: {exc}")
+        return
 
-    print("📁 Leyendo archivo 'time_windows.txt'...")
-    addresses, time_windows = load_time_window_data("time_window_vrp/time_windows.txt")
+    print("📁 Reading 'time_windows.txt'...")
+    try:
+        data_path = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)),
+            "time_window_vrp",
+            "time_windows.txt",
+        )
+        addresses, time_windows = load_time_window_data(data_path)
+        addresses = [validate_address(address) for address in addresses]
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        print(f"Could not read the time window file: {exc}")
+        return
+    try:
+        depot_address = validate_address(depot_address)
+    except ValueError as exc:
+        print(f"Invalid input: {exc}")
+        return
 
     all_addresses = [depot_address] + addresses
-    all_time_windows = [(salida_minutos, MAX_MINUTES)] + time_windows
+    all_time_windows = [(departure_minutes, MAX_MINUTES)] + time_windows
 
-    print("📍 Geocodificando...")
+    print("📍 Geocoding addresses...")
     coordinates = []
     for addr in all_addresses:
         coord = geocode_address(client, addr)
         if coord is None:
-            print(f"⛔ Error en geocodificación: {addr}")
+            print(f"⛔ Could not geocode: {addr}")
             return
         coordinates.append(coord)
+    if not validate_coordinates(coordinates):
+        print("Invalid coordinates were returned.")
+        return
 
-    print("🕒 Calculando matriz de tiempos...")
-    time_matrix = get_time_matrix(client, coordinates)
+    print("🕒 Calculating the time matrix...")
+    try:
+        time_matrix = get_time_matrix(client, coordinates)
+    except Exception as exc:
+        print(f"Could not calculate the time matrix: {exc}")
+        return
+    if not validate_square_matrix(time_matrix, len(coordinates)):
+        print("The time matrix has invalid or missing values.")
+        return
 
-    print("🚚 Calculando rutas...")
-    routes = solve_vrp_with_time_windows(time_matrix, all_time_windows, num_vehicles, depot_index=0, salida_minutos=salida_minutos)
+    print("🚚 Calculating routes...")
+    routes = solve_vrp_with_time_windows(
+        time_matrix,
+        all_time_windows,
+        num_vehicles,
+        depot_index=0,
+        departure_minutes=departure_minutes,
+    )
 
     if not routes:
         return
 
     colors = ["blue", "green", "red", "purple", "orange", "darkred", "cadetblue", "black"]
 
+    skipped_nodes = find_skipped_nodes(routes, len(all_addresses))
+    if skipped_nodes:
+        print("\n⚠️ Destinations not assigned:")
+        for node in skipped_nodes:
+            print(f" - {all_addresses[node]}")
+
+    route_geometries = []
+    route_locations = []
+    route_coordinates = []
+    route_names = []
+
     for i, route in enumerate(routes):
-        print(f"\n🛻 Ruta Vehículo {i+1}:")
+        if len(route) <= 2:
+            print(f"\n🛻 Vehicle {i + 1}: No stops assigned.")
+            continue
+
+        print(f"\n🛻 Vehicle {i + 1} route:")
         for idx in route:
             addr = all_addresses[idx]
             window = all_time_windows[idx]
-            print(f" - {addr} (⏰ {window[0]//60:02d}:{window[0]%60:02d} - {window[1]//60:02d}:{window[1]%60:02d})")
+            print(f" - {addr} (⏰ {window[0] // 60:02d}:{window[0] % 60:02d} - {window[1] // 60:02d}:{window[1] % 60:02d})")
 
-    # Visualización opcional
-    rutas_geometria = []
-    ubicaciones_por_ruta = []
-    coordenadas_por_ruta = []
-
-    for route in routes:
         coords = [coordinates[idx] for idx in route]
-        response = client.directions(coords, profile='driving-car', format='geojson')
-        geometry = response['features'][0]['geometry']['coordinates']
-        latlng = [[lat, lng] for lng, lat in geometry]
-        rutas_geometria.append(latlng)
-        ubicaciones_por_ruta.append([all_addresses[idx] for idx in route])
-        coordenadas_por_ruta.append(coords)
+        try:
+            response = client.directions(
+                coords,
+                profile='driving-car',
+                format='geojson',
+            )
+            geometry = response['features'][0]['geometry']['coordinates']
+        except Exception as exc:
+            print(f"Could not get the geometry for Vehicle {i + 1}: {exc}")
+            continue
 
-    mostrar_mapa_interactivo(
-        rutas=rutas_geometria,
-        nombres=[f"Vehículo {i+1}" for i in range(len(routes))],
-        colores=colors,
-        ubicaciones=ubicaciones_por_ruta,
-        coordenadas=coordenadas_por_ruta
+        latlng = [[lat, lng] for lng, lat in geometry]
+        route_geometries.append(latlng)
+        route_locations.append([all_addresses[idx] for idx in route])
+        route_coordinates.append(coords)
+        route_names.append(f"Vehicle {i + 1}")
+
+    show_interactive_map(
+        routes=route_geometries,
+        names=route_names,
+        colors=colors,
+        locations=route_locations,
+        coordinates=route_coordinates
     )
 
 

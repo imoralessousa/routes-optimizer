@@ -3,7 +3,6 @@ Calle Velázquez, 28001 Madrid
 Calle Gran Vía, 28013 Madrid
 Calle de Serrano, 28001 Madrid
 Calle Goya, 28001 Madrid
-Calle Sants, 08028 Barcelona
 Calle Aragó, 08015 Barcelona
 Carrer de Balmes, 08007 Barcelona
 Carrer de Casanova, 08011 Barcelona
