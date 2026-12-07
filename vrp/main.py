@@ -10,17 +10,17 @@ from ortools.constraint_solver import routing_enums_pb2, pywrapcp
 
 
 def get_input_data():
-    print("🚚 How many vehicles will you use?")
+    print("How many vehicles will you use?")
     try:
         n_vehicles = int(input("> "))
     except ValueError:
-        print("❌ The number of vehicles must be an integer.")
+        print("The number of vehicles must be an integer.")
         return None, None, None
 
-    print("🏭 Enter the depot address (start and end for all vehicles):")
+    print("Enter the depot address (start and end for all vehicles):")
     depot = input("> ")
 
-    print("\n📁 Reading addresses from 'destinations.txt'...")
+    print("\nReading addresses from 'destinations.txt'...")
     try:
         data_path = os.path.join(
             os.path.dirname(os.path.dirname(__file__)),
@@ -29,9 +29,9 @@ def get_input_data():
         )
         with open(data_path, "r", encoding="utf-8") as f:
             locations = [line.strip() for line in f if line.strip()]
-        print(f"✔️ Loaded {len(locations)} addresses.")
+        print(f"Loaded {len(locations)} addresses.")
     except FileNotFoundError:
-        print("❌ Could not find 'destinations.txt'. Make sure the file exists.")
+        print("Could not find 'destinations.txt'. Make sure the file exists.")
         return None, None, None
 
     return n_vehicles, depot, locations
@@ -83,7 +83,7 @@ def solve_vrp(matrix, n_vehicles, depot_index):
 
     solution = routing.SolveWithParameters(search_params)
     if not solution:
-        print("❌ No solution was found.")
+        print("No solution was found.")
         return []
 
     routes = []
@@ -118,7 +118,7 @@ def get_vehicle_routes_geometries(client, full_coords, routes):
         
         features = response.get('features', [])
         if not features:
-            print("❌ No route features were returned.")
+            print("No route features were returned.")
             geometries.append([])
             durations.append(0)
             distances_km.append(0)
@@ -153,19 +153,19 @@ def main():
         print(f"Invalid input: {exc}")
         return
 
-    print("\n📍 Geocoding addresses...")
+    print("\nGeocoding addresses...")
     coordinates = []
     for addr in addresses:
         coord = geocode_address(client, addr)
         if coord is None:
-            print("⛔ Stopping because an address could not be geocoded.")
+            print("Stopping because an address could not be geocoded.")
             return
         coordinates.append(coord)
     if not validate_coordinates(coordinates):
         print("Invalid coordinates were returned.")
         return
 
-    print("📐 Calculating the distance matrix...")
+    print("Calculating the distance matrix...")
     try:
         matrix = get_distance_matrix(client, coordinates)
     except Exception as exc:
@@ -175,7 +175,7 @@ def main():
         print("The distance matrix has invalid or missing values.")
         return
 
-    print("🚚 Calculating vehicle routes...")
+    print("Calculating vehicle routes...")
     routes = solve_vrp(matrix, n_vehicles, depot_index=0)
     if not routes:
         print("No valid VRP solution was found.")
@@ -185,7 +185,7 @@ def main():
     route_geoms, durations, distances_km = get_vehicle_routes_geometries(client, coordinates, routes)
 
     for i, (r, d, km) in enumerate(zip(routes, durations, distances_km)):
-        print(f"\n🛻 Vehicle {i + 1} route (Duration: {d:.1f} min | Distance: {km:.2f} km):")
+        print(f"\nVehicle {i + 1} route (Duration: {d:.1f} min | Distance: {km:.2f} km):")
         for idx in r:
             print(f" - {addresses[idx]}")
 

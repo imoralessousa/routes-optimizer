@@ -10,13 +10,13 @@ from ortools.constraint_solver import routing_enums_pb2, pywrapcp
 
 
 def get_addresses():
-    print("🟢 Enter the starting address (A):")
+    print("Enter the starting address (A):")
     start = input("> ")
 
-    print("\n🟡 Enter the final address (B):")
+    print("\nEnter the final address (B):")
     end = input("> ")
 
-    print("\n🔵 Enter stop addresses, one per line (press ENTER to finish):")
+    print("\nEnter stop addresses, one per line (press ENTER to finish):")
     middle = []
     while True:
         line = input("> ")
@@ -54,7 +54,7 @@ def solve_tsp(matrix):
     solution = routing.SolveWithParameters(search_params)
 
     if not solution:
-        print("❌ No solution was found.")
+        print("No solution was found.")
         return
 
     index = routing.Start(0)
@@ -84,12 +84,12 @@ def main():
         print(f"Invalid input: {exc}")
         return
 
-    print("\n📍 Geocoding addresses...")
+    print("\nGeocoding addresses...")
     coordinates = []
     for addr in addresses:
         coord = geocode_address(client, addr)
         if coord is None:
-            print("⛔ Stopping because an address could not be geocoded.")
+            print("Stopping because an address could not be geocoded.")
             return
         coordinates.append(coord)
 
@@ -97,7 +97,7 @@ def main():
         print("Invalid coordinates were returned.")
         return
 
-    print("📐 Calculating the distance matrix...")
+    print("Calculating the distance matrix...")
     try:
         matrix = get_distance_matrix(client, coordinates)
     except Exception as exc:
@@ -107,7 +107,7 @@ def main():
         print("The distance matrix has invalid or missing values.")
         return
 
-    print("🧮 Finding the best route...")
+    print("Finding the best route...")
     route = solve_tsp(matrix)
     if not route:
         print("No valid route was found.")
@@ -116,7 +116,7 @@ def main():
     ordered_addresses = [addresses[i] for i in route]
     ordered_coords = [coordinates[i] for i in route]
 
-    print("\n✅ Best order for the addresses:")
+    print("\nBest order for the addresses:")
     for step, addr in enumerate(ordered_addresses):
         label = (
             "A (Start)" if step == 0 else
@@ -131,7 +131,7 @@ def main():
         print(f"Could not get the route geometry: {exc}")
         return
 
-    print(f"\n⏱️  Estimated duration: {duration:.1f} minutes")
+    print(f"\nEstimated duration: {duration:.1f} minutes")
 
     show_interactive_map(
         routes=[full_route],

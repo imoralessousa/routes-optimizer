@@ -117,7 +117,7 @@ def solve_vrp_with_time_windows(
 
     solution = routing.SolveWithParameters(search_parameters)
     if not solution:
-        print("❌ No solution was found.")
+        print("No solution was found.")
         return []
 
     routes = []
@@ -135,17 +135,17 @@ def solve_vrp_with_time_windows(
 def main():
     client = get_ors_client()
 
-    print("🚚 How many vehicles will you use?")
+    print("How many vehicles will you use?")
     try:
         num_vehicles = validate_vehicle_count(input("> "))
     except ValueError as exc:
         print(f"Invalid input: {exc}")
         return
 
-    print("🏭 Enter the depot address for all vehicles:")
+    print("Enter the depot address for all vehicles:")
     depot_address = input("> ")
 
-    print("⏰ What time will the vehicles leave? (HH:MM)")
+    print("What time will the vehicles leave? (HH:MM)")
     try:
         departure_time_text = input("> ").strip()
         departure_minutes = parse_clock(departure_time_text)
@@ -153,7 +153,7 @@ def main():
         print(f"Invalid input: {exc}")
         return
 
-    print("📁 Reading 'time_windows.txt'...")
+    print("Reading 'time_windows.txt'...")
     try:
         data_path = os.path.join(
             os.path.dirname(os.path.dirname(__file__)),
@@ -174,19 +174,19 @@ def main():
     all_addresses = [depot_address] + addresses
     all_time_windows = [(departure_minutes, MAX_MINUTES)] + time_windows
 
-    print("📍 Geocoding addresses...")
+    print("Geocoding addresses...")
     coordinates = []
     for addr in all_addresses:
         coord = geocode_address(client, addr)
         if coord is None:
-            print(f"⛔ Could not geocode: {addr}")
+            print(f"Could not geocode: {addr}")
             return
         coordinates.append(coord)
     if not validate_coordinates(coordinates):
         print("Invalid coordinates were returned.")
         return
 
-    print("🕒 Calculating the time matrix...")
+    print("Calculating the time matrix...")
     try:
         time_matrix = get_time_matrix(client, coordinates)
     except Exception as exc:
@@ -196,7 +196,7 @@ def main():
         print("The time matrix has invalid or missing values.")
         return
 
-    print("🚚 Calculating routes...")
+    print("Calculating routes...")
     routes = solve_vrp_with_time_windows(
         time_matrix,
         all_time_windows,
@@ -212,7 +212,7 @@ def main():
 
     skipped_nodes = find_skipped_nodes(routes, len(all_addresses))
     if skipped_nodes:
-        print("\n⚠️ Destinations not assigned:")
+        print("\nDestinations not assigned:")
         for node in skipped_nodes:
             print(f" - {all_addresses[node]}")
 
@@ -223,14 +223,14 @@ def main():
 
     for i, route in enumerate(routes):
         if len(route) <= 2:
-            print(f"\n🛻 Vehicle {i + 1}: No stops assigned.")
+            print(f"\nVehicle {i + 1}: No stops assigned.")
             continue
 
-        print(f"\n🛻 Vehicle {i + 1} route:")
+        print(f"\nVehicle {i + 1} route:")
         for idx in route:
             addr = all_addresses[idx]
             window = all_time_windows[idx]
-            print(f" - {addr} (⏰ {window[0] // 60:02d}:{window[0] % 60:02d} - {window[1] // 60:02d}:{window[1] % 60:02d})")
+            print(f" - {addr} ({window[0] // 60:02d}:{window[0] % 60:02d} - {window[1] // 60:02d}:{window[1] % 60:02d})")
 
         coords = [coordinates[idx] for idx in route]
         try:

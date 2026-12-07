@@ -116,13 +116,13 @@ def solve_time_window_tsp(time_matrix, time_windows, start_time_min):
 def main():
     client = get_ors_client()
 
-    print("📍 Starting address:")
+    print("Starting address:")
     start_address = input("> ").strip()
 
-    print("🏁 Final address:")
+    print("Final address:")
     end_address = input("> ").strip()
 
-    print("⏰ What time does the route start? (HH:MM)")
+    print("What time does the route start? (HH:MM)")
     start_time_str = input("> ")
     try:
         start_address = validate_address(start_address)
@@ -133,7 +133,7 @@ def main():
         return
     start_dt = datetime(2000, 1, 1) + timedelta(minutes=start_min)
 
-    print("📁 Reading 'time_windows.txt'...")
+    print("Reading 'time_windows.txt'...")
     try:
         middle_addresses, middle_windows = read_time_window_addresses(
             os.path.join(
@@ -152,19 +152,19 @@ def main():
     addresses = [start_address] + middle_addresses + [end_address]
     time_windows = [(start_min, 24 * 60)] + middle_windows + [(start_min, 24 * 60)]
 
-    print("📍 Geocoding addresses...")
+    print("Geocoding addresses...")
     coordinates = []
     for addr in addresses:
         coord = geocode_address(client, addr)
         if coord is None:
-            print(f"❌ Could not geocode: {addr}")
+            print(f"Could not geocode: {addr}")
             return
         coordinates.append(coord)
     if not validate_coordinates(coordinates):
         print("Invalid coordinates were returned.")
         return
 
-    print("🕒 Calculating the time matrix...")
+    print("Calculating the time matrix...")
     try:
         time_matrix = get_time_matrix(client, coordinates)
     except Exception as exc:
@@ -174,14 +174,14 @@ def main():
         print("The time matrix has invalid or missing values.")
         return
 
-    print("🧠 Solving the TSP with time windows...")
+    print("Solving the TSP with time windows...")
     route, arrival_times = solve_time_window_tsp(time_matrix, time_windows, start_min)
 
     if route is None:
-        print("❌ No solution was found.")
+        print("No solution was found.")
         return
 
-    print("\n✅ Best visit order:")
+    print("\nBest visit order:")
     ordered_addresses = []
     ordered_coords = []
     arrival_times_text = []
@@ -193,13 +193,13 @@ def main():
         arrival_time_text = arrival_dt.strftime("%H:%M")
 
         if i == 0:
-            label = f"📍 Start: {addr}"
+            label = f"Start: {addr}"
         elif i == len(route) - 1:
-            label = f"🏁 End: {addr}"
+            label = f"End: {addr}"
         else:
-            label = f"🔹 Stop: {addr}"
+            label = f"Stop: {addr}"
 
-        print(f" - {label} (🕒 {arrival_time_text})")
+        print(f" - {label} ({arrival_time_text})")
         ordered_addresses.append(addr)
         ordered_coords.append(coord)
         arrival_times_text.append(arrival_time_text)
@@ -217,7 +217,7 @@ def main():
         return
     folium_coords = [[lat, lng] for lng, lat in geometry]
 
-    print("\n🗺️ Showing the interactive map...")
+    print("\nShowing the interactive map...")
 
     show_interactive_map(
         routes=[folium_coords],
